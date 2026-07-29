@@ -53,7 +53,7 @@ The hero demo above shows this case: `/askdiff` with a natural-language descript
 
 ### Review code as you're writing it
 
-`/askdiff` with no description shows the working tree diff — all uncommitted changes. Best used in the same session that made the changes, so it holds the full context of the edits.
+`/askdiff` with no description shows the working tree diff — all uncommitted changes. Best used in the same session that made the changes, so it holds the full context of the edits. Leave the tab open while you keep working — the diff refreshes itself live as files change, so there's no need to re-run `/askdiff` after every edit.
 
 ![askdiff demo for the working directory path](https://raw.githubusercontent.com/narghev/askdiff/main/assets/working-tree-demo.gif)
 
@@ -97,11 +97,19 @@ Defaults when ambiguous:
 The TopBar shows what diff you're reviewing as a small label
 (e.g. `Working tree`, `HEAD~1..HEAD`, `main…feature/x`).
 
-**Re-invoking refreshes.** Run `/askdiff` again from the same session
-and the previous server is killed, the diff is recomputed, and the
-existing browser tab auto-reconnects on the same port. For working-tree
-diffs, an amber banner appears if any reviewed file has been edited
-since the diff was captured, prompting you to re-run `/askdiff`.
+**Working-tree diffs stay live.** For the no-description case, the server
+watches your working tree (real filesystem events, not polling) and
+automatically recomputes and re-pushes the diff whenever a file changes
+— no need to re-run `/askdiff` just to pick up new edits. An amber
+banner can still appear for the brief window while a recompute is in
+flight, but it should clear itself within a second; you're not expected
+to act on it.
+
+**Re-invoking still switches diffs.** Run `/askdiff` again from the same
+session to point the same browser tab at a different diff (e.g. a
+commit range instead of the working tree, or a different commit) — the
+previous server is killed, the new diff is computed, and the existing
+tab auto-reconnects on the same port.
 
 ### Session selection
 

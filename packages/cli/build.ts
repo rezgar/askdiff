@@ -28,7 +28,7 @@ await build({
   format: "esm",
   outfile: join(distDir, "index.js"),
   banner: { js: "#!/usr/bin/env node" },
-  external: ["commander", "open", "ws", "zod"],
+  external: ["chokidar", "commander", "open", "ws", "zod"],
   treeShaking: true,
   minifySyntax: true,
 });

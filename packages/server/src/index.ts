@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -9,6 +10,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { ClaudeCliError, streamAnswer } from "./claude";
 import { DiffError, getDiff } from "./util/diff";
 import { checkStaleness } from "./util/staleness";
+import { captureWorkingTreeDiff } from "./util/working-tree-diff";
+import { watchWorkingTree } from "./util/watch";
 import { PROTOCOL_VERSION, parseClientMessage, type AskMessage } from "@askdiff/protocol";
 import { DEFAULT_HOST, DEFAULT_IDLE_SHUTDOWN_MS } from "./util/constants";
 import { send } from "./util/ws";
@@ -32,13 +35,19 @@ export interface StartServerOptions {
   sessionId: string;
   // Path to a unified diff file the skill produced (e.g. via `git diff
   // HEAD~1 HEAD > $diffFile`). The server treats this as the single source
-  // of truth — it never invokes git itself.
+  // of truth for history-based diffs — it never invokes git itself for
+  // those. The one exception is the working-tree (`volatile`) case below,
+  // where the server keeps this file (and connected clients) in sync on
+  // its own.
   diffFile: string;
   // Short human description of the diff for the UI badge.
   diffLabel?: string;
   // Whether the diff was captured from the working tree. Defaults to
-  // false (history-based diffs are immutable). When true, every diff
-  // push includes mtime-based staleness flags.
+  // false (history-based diffs are immutable). When true, the server
+  // watches the working tree and automatically recomputes + rewrites
+  // `diffFile` and broadcasts the refreshed diff on every change, so
+  // mtime-based staleness should stay perpetually resolved outside of a
+  // brief in-flight window.
   volatile?: boolean;
   // Standalone mode: pass `port` (and optionally `host`) and the server
   // creates its own HTTP listener.
@@ -77,6 +86,28 @@ async function sendDiff(ws: WebSocket, state: ServerState): Promise<void> {
       err instanceof DiffError ? err.message : `unexpected diff error: ${String(err)}`;
     send(ws, { type: "error", message });
   }
+}
+
+// Recomputes the working-tree diff and, if it actually changed, rewrites
+// `diffFile` and pushes the fresh diff to every connected client. Errors
+// (e.g. a transient git failure mid-edit) are reported to clients the
+// same way a bad `diffFile` read is, rather than crashing the watcher.
+async function refreshWorkingTree(state: ServerState): Promise<void> {
+  let raw: string;
+  try {
+    raw = await captureWorkingTreeDiff(state.cwd);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : `unexpected working-tree diff error: ${String(err)}`;
+    for (const ws of state.clients) send(ws, { type: "error", message });
+    return;
+  }
+
+  const previous = await readFile(state.diffFile, "utf8").catch(() => null);
+  if (raw === previous) return; // nothing actually changed — skip the churn
+
+  await writeFile(state.diffFile, raw, "utf8");
+  for (const ws of state.clients) void sendDiff(ws, state);
 }
 
 async function handleAsk(
@@ -165,12 +196,43 @@ export async function startServer(opts: StartServerOptions): Promise<ServerHandl
       // Best-effort close, then exit. The CLI/script entry point relies on
       // this to release the port; tests that use this library directly can
       // pass `idleShutdownMs: 0` to opt out.
+      void workingTreeWatcher?.close();
       wss.close();
       if (ownsHttpServer) httpServer.close();
       setTimeout(() => process.exit(0), 100).unref();
       setTimeout(() => process.exit(1), 5000).unref();
     }, idleShutdownMs);
   };
+
+  // Working-tree sessions keep themselves live: watch the project for
+  // filesystem changes and recompute the diff instead of waiting for the
+  // user to re-run `/askdiff`. A simple in-flight/pending pair coalesces
+  // bursts of change events into "run once more after the current run
+  // finishes" rather than racing overlapping recomputes.
+  let workingTreeWatcher: { close: () => Promise<void> } | null = null;
+  if (state.volatile) {
+    let refreshing = false;
+    let refreshPending = false;
+    const runRefresh = () => {
+      void (async () => {
+        if (refreshing) {
+          refreshPending = true;
+          return;
+        }
+        refreshing = true;
+        try {
+          await refreshWorkingTree(state);
+        } finally {
+          refreshing = false;
+          if (refreshPending) {
+            refreshPending = false;
+            runRefresh();
+          }
+        }
+      })();
+    };
+    workingTreeWatcher = watchWorkingTree(state.cwd, runRefresh);
+  }
 
   wss.on("connection", (ws) => {
     const connectionId = randomUUID();
@@ -290,6 +352,7 @@ export async function startServer(opts: StartServerOptions): Promise<ServerHandl
     port: resolvedPort,
     close: async () => {
       clearIdleTimer();
+      await workingTreeWatcher?.close();
       httpServer.off("upgrade", upgradeHandler);
       await new Promise<void>((resolve) => {
         wss.close(() => resolve());

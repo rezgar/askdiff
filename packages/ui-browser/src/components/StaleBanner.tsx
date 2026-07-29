@@ -17,11 +17,7 @@ export const StaleBanner = () => {
         <strong className="font-medium">
           {count} {fileWord}
         </strong>{" "}
-        changed since this diff was captured. Re-run{" "}
-        <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[0.7rem] dark:bg-amber-900/40">
-          /askdiff
-        </code>{" "}
-        in Claude Code to refresh.
+        changed since this diff was captured — refreshing automatically.
       </span>
     </div>
   );
